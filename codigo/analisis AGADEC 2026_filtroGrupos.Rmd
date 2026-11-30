@@ -1,0 +1,1459 @@
+---
+title: "AGADEC 2026"
+output:
+  html_document:
+    df_print: paged
+---
+
+
+
+```{r}
+library(dplyr)
+library(ggplot2)
+library(gtsummary)
+library(tidyr)
+library(purrr)
+library(broom)
+
+data <- readxl::read_xlsx('Recogida Gluco Galicia (respuestas).xlsx')
+data2 <- readxl::read_xlsx('Recogida Gluco 2026 (respuestas).xlsx')
+
+#names(data) == names(data2[, c(1:302, 474,303:473)])
+data2 <- data2[, c(1:302, 474,303:473)]
+names(data2) <- names(data)
+data <- rbind(data, data2)
+rm(data2)
+
+# Creamos un dataset anónimo para el respositorio online
+anonimos <- data %>% mutate(across(contains('Pseud'), \(x) openssl::md5(as.character(x))))
+write.csv(anonimos, 'GSD2026.csv')
+
+# eliminamos los seudónimos y recompilamos en knit el documento apra el repositorio
+data <- anonimos
+```
+
+```{r}
+table(data[[2]]) #Cuidadores o afectados
+table(data[[3]]) #Perfil de afectados
+```
+
+# Datos familiares y cuidadores
+
+```{r}
+# Escala de sobrecarga del cuidador de Zarit
+zarit <- data[,303:328]
+zarit$total <- apply(zarit[,5:26], 1, sum)
+zarit <- zarit %>% mutate(
+  baremo_Herbert = case_when(
+    total <= 20 ~ "Sin sobrecarga",
+    total <= 40 ~ "Sobrecarga leve-moderada",
+    total <= 60 ~ "Sobrecarga moderada-grave",
+    TRUE ~ "Sobrecarga grave"
+  )
+)
+zarit$baremo_Herbert[is.na(zarit$total)] <- NA
+
+zarit %>%
+  select(2, 27, 28) %>%
+  filter(!is.na(.[[ncol(.)]])) %>%
+  arrange(desc(total))
+```
+
+```{r}
+#BDI cuidador
+
+bdi_cuidador <- data[,329:352]
+bdi_cuidador <- cbind(bdi_cuidador, 
+                      apply(bdi_cuidador[,4:24], 2, function(x){
+                        as.numeric(substr(x, 1, 1))
+                        })
+                      )
+bdi_cuidador$total <- apply(bdi_cuidador[,25:45], 1, sum)
+names(bdi_cuidador)[25:45] <- paste("it", seq(1,21))
+bdi_cuidador <- bdi_cuidador %>% mutate(
+  baremo = case_when(
+    total <= 14 ~ "Sin depresión o mínima",
+    total <= 20 ~ "Depresión leve",
+    total <= 29 ~ "Depresión moderada",
+    TRUE ~ "Depresión grave"
+  )
+)
+bdi_cuidador$baremo[is.na(bdi_cuidador$total)] <- NA
+
+bdi_cuidador %>%
+  select(1, 46, 47) %>%
+  filter(!is.na(.[[ncol(.)]])) %>%
+  arrange(desc(total))
+```
+
+```{r}
+# STAI Cuidador
+stai_cuidador <- data[,353:395]
+
+stai_cuidador <- stai_cuidador %>% mutate(
+  across(c(1, 2, 5, 8, 10, 11, 15, 19, 20, 21, 26, 27, 30, 33, 36, 39)+3, ~4 - .x) # Invertir los valores de 1 a 3
+)
+
+stai_cuidador$estado <- apply(stai_cuidador[,4:23], 1, sum)
+stai_cuidador$rasgo  <- apply(stai_cuidador[,24:43], 1, sum)
+stai_cuidador$estado_zh <- (stai_cuidador$estado - 20.54)/10.56
+stai_cuidador$estado_zm <- (stai_cuidador$estado - 23.30)/8.89
+stai_cuidador$rasgo_zh <- (stai_cuidador$rasgo - 20.19)/9.10
+stai_cuidador$rasgo_zm <- (stai_cuidador$rasgo - 24.99)/10.05
+
+stai_cuidador %>%
+  select(1, 44:49) %>%
+  filter(!is.na(.[[ncol(.)]])) %>%
+  arrange(desc(estado))
+```
+
+```{r}
+medias <- c(bdi = 6.61, 
+            stai_e_h = 20.54,
+            stai_r_h = 20.19,
+            stai_e_m = 23.30,
+            stai_r_m = 24.99)
+
+datos <- data.frame(bdi = bdi_cuidador$total,
+                    stai_e_h  = stai_cuidador$estado,
+                    stai_r_h = stai_cuidador$rasgo,
+                    stai_e_m  = stai_cuidador$estado,
+                    stai_r_m = stai_cuidador$rasgo)
+datos$stai_e_m[data[[331]]!="Hombre"] <- NA
+datos$stai_r_m[data[[331]]!="Hombre"] <- NA
+datos$stai_e_h[data[[331]]!="Mujer"] <- NA
+datos$stai_r_h[data[[331]]!="Mujer"] <- NA
+
+resultados <- imap_dfr(medias, \(mu, variable) {
+  tt <- t.test(datos[[variable]], mu = mu)
+  tidy(tt) %>%
+    mutate(
+      variable = variable,
+      media_referencia = mu,
+      diferencia = estimate - mu,
+      .before = 1
+      )})
+resultados
+
+resultados |>
+  mutate(
+    ci_bajo = conf.low - media_referencia,
+    ci_alto = conf.high - media_referencia
+  ) |>
+  ggplot(aes(x = diferencia, y = variable)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_errorbarh(aes(xmin = ci_bajo, xmax = ci_alto), height = 0.2) +
+  geom_point() +
+  labs(x = "Ansiedad y depresión en adultos cuidadores. Diferencia respecto a la media de referencia",
+       y = NULL) +
+  theme_minimal()
+```
+
+```{r}
+library(ggpubr)
+
+ggplot(data.frame(zarit = zarit$total,
+                  bdi = bdi_cuidador$total), 
+       aes(x = zarit, y = bdi)) +
+  geom_point(
+    colour = "#4C78A8",
+    alpha = 0.7
+  ) +
+  geom_smooth(
+    method = "lm",
+    formula = y ~ x,
+    se = TRUE,
+    colour = "#D62728"
+  ) +
+  stat_regline_equation(
+    aes(label = after_stat(eq.label)),
+    label.x.npc = "left",
+    label.y.npc = "top"
+  ) +
+  stat_cor(
+    aes(label = paste(..rr.label.., ..p.label.., sep = "~`,`~")),
+    label.x.npc = "left",
+    label.y.npc = 0.85
+  ) +
+  labs(
+    x = "Puntuación Zarit",
+    y = "Puntuación BDI"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+ggplot(data.frame(zarit = zarit$total,
+                  bdi = stai_cuidador$estado), 
+       aes(x = zarit, y = bdi)) +
+  geom_point(
+    colour = "#4C78A8",
+    alpha = 0.7
+  ) +
+  geom_smooth(
+    method = "lm",
+    formula = y ~ x,
+    se = TRUE,
+    colour = "#D62728"
+  ) +
+  stat_regline_equation(
+    aes(label = after_stat(eq.label)),
+    label.x.npc = "left",
+    label.y.npc = "top"
+  ) +
+  stat_cor(
+    aes(label = paste(..rr.label.., ..p.label.., sep = "~`,`~")),
+    label.x.npc = "left",
+    label.y.npc = 0.85
+  ) +
+  labs(
+    x = "Puntuación Zarit",
+    y = "Puntuación STAI-estado"
+  ) +
+  theme_minimal()
+```
+
+
+# Datos afectados
+
+```{r}
+# WHOQOL_REF Calidad de vida afectados
+whoqol_adultos <- data[,5:36]
+whoqol_adultos <- whoqol_adultos %>% mutate(
+  across(c(3, 4, 26)+4, ~6 - .x) # Invertir los valores de 1 a 5
+)
+
+whoqol_adultos$fisico <- apply(
+  whoqol_adultos[,c(3, 4, 10, 15, 16, 17, 18)+4], 1, sum)-1/(7*4)
+whoqol_adultos$psicologico <- apply(
+  whoqol_adultos[,c(5, 6, 7, 11, 19, 26)+4], 1, sum)-1/(6*4)
+whoqol_adultos$rel_sociales <- apply(
+  whoqol_adultos[,c(20,21, 22)+4], 1, sum)-1/(3*4)
+whoqol_adultos$ambiente <- apply(
+  whoqol_adultos[,c(8, 9, 12, 13, 14, 23, 24, 25)+4], 1, sum)-1/(8*4)
+
+whoqol_adultos$transformada <- apply(whoqol_adultos[,5:26], 1, function(x){
+  (mean(x) - 1)*25
+})
+
+whoqol_adultos %>%
+  select(1, 33:37) %>%
+  filter(!is.na(.[[ncol(.)]])) %>%
+  arrange(desc(transformada))
+```
+```{r}
+library(broom)
+library(dplyr)
+library(purrr)
+library(tibble)
+# Los nombres deben coincidir con las columnas de datos
+medias <- c(fisico = 85.4, 
+            psicologico = 71.4,
+            rel_sociales = 72.9,
+            ambiente = 74.3)
+
+datos <- whoqol_adultos %>%
+  select(33:36) %>%
+  filter(!is.na(.[[ncol(.)]]))
+
+resultados <- imap_dfr(medias, \(mu, variable) {
+  tt <- t.test(datos[[variable]], mu = mu)
+  tidy(tt) %>%
+    mutate(
+      variable = variable,
+      media_referencia = mu,
+      diferencia = estimate - mu,
+      .before = 1
+      )})
+resultados
+
+
+```
+
+```{r}
+library(ggplot2)
+
+resultados |>
+  mutate(
+    ci_bajo = conf.low - media_referencia,
+    ci_alto = conf.high - media_referencia
+  ) |>
+  ggplot(aes(x = diferencia, y = variable)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_errorbarh(aes(xmin = ci_bajo, xmax = ci_alto), height = 0.2) +
+  geom_point() +
+  labs(x = "WHOQOL-Bref adultos afectados. Diferencia respecto a la media de referencia",
+       y = NULL) +
+  theme_minimal()
+
+```
+
+
+```{r}
+# BDI afectados
+bdi_adultos <- data[,37:60]
+
+bdi_adultos <- cbind(bdi_adultos, 
+                      apply(bdi_adultos[,4:24], 2, function(x){
+                        as.numeric(substr(x, 1, 1))
+                        })
+                      )
+bdi_adultos$total <- apply(bdi_adultos[,25:45], 1, sum)
+names(bdi_adultos)[25:45] <- paste("it", seq(1,21))
+bdi_adultos <- bdi_adultos %>% mutate(
+  baremo = case_when(
+    total <= 14 ~ "Sin depresión o mínima",
+    total <= 20 ~ "Depresión leve",
+    total <= 29 ~ "Depresión moderada",
+    TRUE ~ "Depresión grave"
+  )
+)
+bdi_adultos$baremo[is.na(bdi_adultos$total)] <- NA
+
+bdi_adultos %>%
+  select(1, 46, 47) %>%
+  filter(!is.na(.[[ncol(.)]])) %>%
+  arrange(desc(total))
+```
+
+```{r}
+# STAI adultos afectados
+stai_adultos <- data[,61:103]
+
+stai_adultos <- stai_adultos %>% mutate(
+  across(c(1, 2, 5, 8, 10, 11, 15, 19, 20, 21, 26, 27, 30, 33, 36, 39)+3, ~4 - .x) # Invertir los valores de 1 a 3
+)
+
+stai_adultos$estado <- apply(stai_adultos[,4:23], 1, sum)
+stai_adultos$rasgo  <- apply(stai_adultos[,24:43], 1, sum)
+stai_adultos$estado_zh <- (stai_adultos$estado - 20.54)/10.56
+stai_adultos$estado_zm <- (stai_adultos$estado - 23.30)/8.89
+stai_adultos$rasgo_zh <- (stai_adultos$rasgo - 20.19)/9.10
+stai_adultos$rasgo_zm <- (stai_adultos$rasgo - 24.99)/10.05
+
+stai_adultos %>%
+  select(1, 44:49) %>%
+  filter(!is.na(.[[ncol(.)]])) %>%
+  arrange(desc(estado))
+```
+
+```{r}
+medias <- c(bdi = 6.61, 
+            stai_e_h = 20.54,
+            stai_r_h = 20.19,
+            stai_e_m = 23.30,
+            stai_r_m = 24.99)
+
+datos <- data.frame(bdi = bdi_adultos$total,
+                    stai_e_h  = stai_adultos$estado,
+                    stai_r_h = stai_adultos$rasgo,
+                    stai_e_m  = stai_adultos$estado,
+                    stai_r_m = stai_adultos$rasgo)
+datos$stai_e_m[data$Género!="Hombre"] <- NA
+datos$stai_r_m[data$Género!="Hombre"] <- NA
+datos$stai_e_h[data$Género!="Mujer"] <- NA
+datos$stai_r_h[data$Género!="Mujer"] <- NA
+
+resultados <- imap_dfr(medias, \(mu, variable) {
+  tt <- t.test(datos[[variable]], mu = mu)
+  tidy(tt) %>%
+    mutate(
+      variable = variable,
+      media_referencia = mu,
+      diferencia = estimate - mu,
+      .before = 1
+      )})
+resultados
+
+resultados |>
+  mutate(
+    ci_bajo = conf.low - media_referencia,
+    ci_alto = conf.high - media_referencia
+  ) |>
+  ggplot(aes(x = diferencia, y = variable)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_errorbarh(aes(xmin = ci_bajo, xmax = ci_alto), height = 0.2) +
+  geom_point() +
+  labs(x = "Ansiedad y depresión en adultos afectados. Diferencia respecto a la media de referencia",
+       y = NULL) +
+  theme_minimal()
+```
+
+
+```{r}
+# COPE28 afectados adultos
+cope28_adultos <- data[,104:135]
+
+cope28_adultos$A  <- apply(cope28_adultos[,c(2,10)+4], 1, sum)  #Afrontamiento activo
+cope28_adultos$P  <- apply(cope28_adultos[,c(6,26)+4], 1, sum)  #Planificación 
+cope28_adultos$E  <- apply(cope28_adultos[,c(9,17)+4], 1, sum)  #Apoyo social emocional
+cope28_adultos$S  <- apply(cope28_adultos[,c(1,28)+4], 1, sum)  #Apoyo social instrumental
+cope28_adultos$R  <- apply(cope28_adultos[,c(16,20)+4], 1, sum) #Religión
+cope28_adultos$RP <- apply(cope28_adultos[,c(14,18)+4], 1, sum) #Reinterpretación positiva
+cope28_adultos$Ac <- apply(cope28_adultos[,c(3,21)+4], 1, sum)  #Aceptación
+cope28_adultos$N  <- apply(cope28_adultos[,c(5,13)+4], 1, sum)  #Negación
+cope28_adultos$H  <- apply(cope28_adultos[,c(7,19)+4], 1, sum)  #Humor
+cope28_adultos$Ad <- apply(cope28_adultos[,c(4,22)+4], 1, sum)  #Autodistracción
+cope28_adultos$Ai <- apply(cope28_adultos[,c(8, 27)+4], 1, sum) #Autoinculpación
+cope28_adultos$DC <- apply(cope28_adultos[,c(11,25)+4], 1, sum) #Desconexión conductual
+cope28_adultos$D  <- apply(cope28_adultos[,c(12,23)+4], 1, sum) #Desahogo emocional
+cope28_adultos$US <- apply(cope28_adultos[,c(15,24)+4], 1, sum) #Uso de sustancias
+
+cope28_adultos[!is.na(cope28_adultos$A),33:46]/10
+```
+
+# Menores afectados
+
+```{r}
+#PedQS Autoinformado menores afectados
+pedsql_menores <- data[,136:169]
+
+pedsql_menores$SF <- apply(pedsql_menores[,c(5:12)], 1, sum) #Salud física y actividades
+pedsql_menores$EE <- apply(pedsql_menores[,c(13:17)], 1, sum) #Estado emocional
+pedsql_menores$AS <- apply(pedsql_menores[,c(18:22)], 1, sum) #Actividades sociales
+pedsql_menores$AE <- apply(pedsql_menores[,c(23:27)], 1, sum) #Actividades escolaes
+pedsql_menores$Bi <- apply(pedsql_menores[,c(28:33)], 1, sum) #Bienestar
+
+pedsql_menores[!is.na(pedsql_menores[,34]),34:39]
+```
+
+```{r}
+# CDI autoadministrado menores afectados
+cdi_menores <- data[,170:200]
+
+equivalencias <- list(
+  it1 = c(
+    "Estoy triste de vez en cuando" = 0,
+    "Estoy triste muchas veces" = 1,
+    "Estoy triste siempre" = 2
+    ),
+  it2 = c(
+    "Nunca me saldrá nada bien" = 2, 
+    "No estoy seguro de si las cosas me saldrán bien" = 1,
+    "Las cosas me saldrán bien" = 0
+    ),
+  it3 = c(
+    "Hago bien la mayoría de las cosas" = 0,
+    "Hago mal muchas cosas" = 1,
+    "Todo lo hago mal" = 2
+    ),
+  it4 = c(
+    "Me divierten muchas cosas" = 0,
+    "Me divierten algunas cosas" = 1, 
+    "Nada me divierte" = 2
+    ),
+  it5 = c(
+    "Soy malo siempre" = 2, 
+    "Soy malo muchas veces" = 1,
+    "Soy malo algunas veces" = 0
+    ),
+  it6 = c(
+    "A veces pienso que me pueden ocurrir cosas malas" = 0, 
+    "Me preocupa que me ocurran cosas malas" = 1,
+    "Estoy seguro de que me van a ocurrir cosas terribles" = 2
+    ),
+  it7 = c(
+    "Me odio" = 2,
+    "No me gusta como soy" = 1,
+    "Me gusta como soy" = 0
+    ),
+  it8 = c(
+    "Todas las cosas malas son culpa mía" = 2, 
+    "Muchas cosas malas son culpa mía" = 1, 
+    "Generalmente no tengo la culpa de que ocurran cosas malas" = 0
+    ),
+  it9 = c(
+    "No pienso matarme" = 0, 
+    "Pienso en matarme pero no lo haría" = 1,
+    "Quiero matarme" = 2
+    ),
+  it10 = c(
+    "Tengo ganas de llorar todos los días" = 2, 
+    "Tengo ganas de llorar muchos días" = 1, 
+    "Tengo ganas de llorar de cuando en cuando" = 0
+    ),
+  it11 = c(
+    "Las cosas me preocupan siempre" = 2,
+    "Las cosas me preocupan muchas veces" = 1,
+    "Las cosas me procupan de cuando en cuando" = 0
+    ),
+  it12 = c(
+    "Me gusta estar con la gente" = 0,
+    "Muy a menudo no me gusta estar con la gente" = 1,
+    "No quiero en absoluto estar con la gente" = 2
+    ),
+  it13 = c(
+    "No puedo decidirme" = 2, 
+    "Me cuesta decidirme" = 1, 
+    "Me decido fácilmente" = 0
+    ), 
+  it14 = c(
+    "Tengo buen aspecto" = 0, 
+    "Hay algunas cosas de mi aspecto que no me gustan" = 1,
+    "Soy feo" = 2
+    ),
+  it15 = c(
+    "Siempre me cuesta ponerme a hacer los deberes" = 2,
+    "Muchas veces me cuesta ponerme a hacer los deberes" = 1,
+    "No me cuesta ponerme a hacer los deberes" = 0
+    ),
+  it16 = c(
+    "Todas las noches me cuesta dormirme" = 2,
+    "Muchas noches me cuesta dormirme" = 1, 
+    "Duermo muy bien" = 0
+    ),
+  it17 = c(
+    "Estoy cansado de cuando en cuando" = 0, 
+    "Estoy cansado muchos días" = 1, 
+    "Estoy cansado siempre" = 2
+    ),
+  it18 = c(
+    "La mayoría de los días no tengo ganas de comer" = 2, 
+    "Muchos días no tengo ganas de comer" = 1, 
+    "Como muy bien" = 0
+    ),
+  it19 = c(
+    "No me preocupan ni el dolor ni la enfermedad" = 0, 
+    "Muchas veces me preocupa el dolor y la enfermedad" = 1, 
+    "Siempre me preocupa el dolor y la enfermedad" = 2
+    ),
+  it20 = c(
+    "Nunca me siento solo/a" = 0, 
+    "Me siento solo/a muchas veces" = 1, 
+    "Me siento solo/a siempre" = 2
+    ),
+  it21 = c(
+    "Nunca me divierto en el colegio" = 2,
+    "Me divierto en el colegio sólo de vez en cuando" = 1, 
+    "Me divierto en el colegio muchas veces" = 0
+    ),
+  it22 = c(
+    "Tengo muchos amigos" = 0, 
+    "Tengo muchos amigos pero me gustaría tener más" = 1,
+    "No tengo amigos" = 2
+    ),
+  it23 = c(
+    "Mi trabajo en el colegio es bueno" = 0, 
+    "Mi trabajo en el colegio no es tan bueno como antes" = 1, 
+    "Llevo muy mal las asignaturas que antes llevaba bien" = 2
+    ),
+  it24 = c(
+    "Nunca podré ser tan bueno como otros niños" = 2, 
+    "Si quiero puedo ser tan bueno como otros niños" = 1, 
+    "Soy tan bueno como otros niños" = 0
+    ),
+  it25 = c(
+    "Nadie me quiere" = 2,
+    "No estoy seguro/a de que alguien me quiera" = 1,
+    "Estoy seguro/a de que alguien me quiere" = 0
+    ),
+  it26 = c(
+    "Generalmente hago lo que me dicen" = 0, 
+    "Muchas veces no hago lo que me dicen" = 1, 
+    "Nunca hago lo que me dicen" = 2
+    ),
+  it27 = c(
+    "Me llevo bien con la gente" = 0, 
+    "Me pelo muchas veces" = 1, 
+    "Me peleo siempre" = 2
+    )
+  )
+
+names(cdi_menores)[5:31] <- paste0("it", names(cdi_menores)[5:31])
+
+cdi_menores[,5:31] <- cdi_menores[,5:31] %>%
+  mutate(
+    across(
+      everything(),
+      ~ unname(equivalencias[[cur_column()]][.x])
+    )
+  )
+
+## imputamos uno
+cdi_menores[47,15] <- 0
+
+cdi_menores$disforia <- apply(
+  cdi_menores[,c(1:4, 6, 10:12, 16:22, 26, 27)+4], 1, sum) #Máxima34
+cdi_menores$autoestima_negativa <- apply(
+  cdi_menores[,c(5, 7:9, 13:15, 23:25)+4], 1,  sum)         #Máxima20
+
+cdi_menores$total <- apply(cdi_menores[,5:31], 1, sum)
+cdi_menores$corte <- ifelse(cdi_menores$total > 19, "Depresión", "No depresión")
+cdi_menores$categoría <- cdi_menores %>% mutate( case_when(
+    total <= 25 ~ "Dentro de los límites normales",
+    total <= 74 ~ "Depresión mínima y moderada",
+    total <= 89 ~ "Depresión marcada o severa",
+    TRUE ~ "Depresión grado máximo"
+  ))
+cdi_menores[!is.na(cdi_menores$total),32:36]
+```
+
+```{r}
+# SCAS ansiedad menores afectados
+scas_menores <- data[,201:250]
+
+scas_menores$AS <- apply(
+  scas_menores[,c(5, 8, 12, 15, 16, 44)+4], 1, sum) #Ansiedad por separación 0-18
+scas_menores$FS <- apply(
+  scas_menores[,c(6, 7, 9, 10, 29, 35)+4], 1, sum) #Fobia social 0-18
+scas_menores$OC <- apply(
+  scas_menores[,c(14, 19, 27, 40, 41, 42)+4], 1, sum) #Obsesivo-compulsivo 0-18
+scas_menores$PA <- apply(
+  scas_menores[,c(13,21,28,30,32,34,36,37,39)+4], 1, sum) #Pánico/agorafobia 0-27
+scas_menores$LF <- apply(
+  scas_menores[,c(2, 18, 23, 25, 33)+4], 1, sum) #Lesión física 0-15
+scas_menores$AG <- apply(
+  scas_menores[,c(1,3,4,20,22,24)+4], 1, sum) #Ansiedad generalizada
+
+scas_menores[!is.na(scas_menores$AS),51:56]
+```
+
+
+```{r}
+#COPE28 de estrategias de afrontamiento en menores afectados (>12 años)
+cope28_menores <- data[,251:283]
+
+cope28_menores$A  <- apply(cope28_menores[,c(2,10)+5], 1, sum)  #Afrontamiento activo
+cope28_menores$P  <- apply(cope28_menores[,c(6,26)+5], 1, sum)  #Planificación 
+cope28_menores$E  <- apply(cope28_menores[,c(9,17)+5], 1, sum)  #Apoyo social emocional
+cope28_menores$S  <- apply(cope28_menores[,c(1,28)+5], 1, sum)  #Apoyo social instrumental
+cope28_menores$R  <- apply(cope28_menores[,c(16,20)+5], 1, sum) #Religión
+cope28_menores$RP <- apply(cope28_menores[,c(14,18)+5], 1, sum) #Reinterpretación positiva
+cope28_menores$Ac <- apply(cope28_menores[,c(3,21)+5], 1, sum)  #Aceptación
+cope28_menores$N  <- apply(cope28_menores[,c(5,13)+5], 1, sum)  #Negación
+cope28_menores$H  <- apply(cope28_menores[,c(7,19)+5], 1, sum)  #Humor
+cope28_menores$Ad <- apply(cope28_menores[,c(4,22)+5], 1, sum)  #Autodistracción
+cope28_menores$Ai <- apply(cope28_menores[,c(8, 27)+5], 1, sum) #Autoinculpación
+cope28_menores$DC <- apply(cope28_menores[,c(11,25)+5], 1, sum) #Desconexión conductual
+cope28_menores$D  <- apply(cope28_menores[,c(12,23)+5], 1, sum) #Desahogo emocional
+cope28_menores$US <- apply(cope28_menores[,c(15,24)+5], 1, sum) #Uso de sustancias
+
+cope28_menores[!is.na(cope28_menores$A),34:47]/10
+
+```
+
+
+```{r}
+#KidCOPE de estrategias de afrontamiento menores afectados (8 a 12 años)
+kidcope_menores <- data[,284:302]
+kidcope_menores[!is.na(kidcope_menores$`Perfil 7`),] ## No hay muestra
+```
+
+```{r}
+# PedsQL menores afectados (8 a 17 años)(cuestionario para padres)
+grupos <- vapply(
+  strsplit(trimws(zarit[[1]]), "\\s+"),
+  function(x) paste(head(x, 2), collapse = " "),
+  character(1)
+)
+grupos[grupos != "Tipo I"] <- "Otros"
+
+pedsql_cuidador <- data[396:432]
+
+pedsql_cuidador$SF <- ((8*4) - apply(pedsql_cuidador[,c(5:12)], 1, sum))/(8*4) #Salud física y actividades
+pedsql_cuidador$EE <- ((5*4) - apply(pedsql_cuidador[,c(13:17)], 1, sum))/(5*4) #Estado emocional
+pedsql_cuidador$AS <- ((5*4) - apply(pedsql_cuidador[,c(18:22)], 1, sum))/(5*4) #Actividades sociales
+pedsql_cuidador$AE <- ((5*4) - apply(pedsql_cuidador[,c(23:27)], 1, sum))/(5*4) #Actividades escolaes
+pedsql_cuidador$AC <- ((3*4) - apply(pedsql_cuidador[,c(28:30)], 1, sum))/(3*4) #Actividades del colegio
+pedsql_cuidador$Bi <- apply(pedsql_cuidador[,c(31:36)], 1, sum)/(6*4) #Bienestar
+
+pedsql_cuidador$grupos <- grupos
+
+pedsql_cuidador[!is.na(pedsql_cuidador[[37]]),37:44]
+```
+
+```{r}
+ggplot(
+  pedsql_cuidador[!is.na(pedsql_cuidador[[37]]),38:44] %>%
+  pivot_longer(
+    cols = c(SF, EE, AS, AE, AC, Bi),
+    names_to = "escala",
+    values_to = "puntuacion"
+  ) %>%
+  filter(!is.na(puntuacion)),
+  aes(
+    x = grupos,
+    y = puntuacion,
+    fill = escala
+  )
+) +
+  geom_boxplot(
+    position = position_dodge(width = 0.8),
+    width = 0.7
+  ) +
+  geom_hline(
+    yintercept = 0.75,
+    linetype = "dashed",
+    colour = "red"
+  ) +
+  labs(
+    title = "PedsQL: Calidad de vida en menores afectados",
+    x = "Grupo",
+    y = "Puntuación",
+    fill = "Escala"
+  ) +
+  scale_fill_manual(
+    values = c(
+      SF  = "#4C78A8",  # Azul
+      EE  = "#F58518",  # Naranja
+      AS  = "#54A24B",  # Verde
+      AE  = "#E45756",  # Rojo
+      AC  = "#72B7B2",  # Turquesa
+      Bi  = "#B279A2"  # Morado
+     
+    ),
+    labels = c(
+      SF = 'Salud física', 
+      EE = 'Estado emocional', 
+      AS = 'Actividades sociales', 
+      AE = 'Actividades escolares', 
+      AC = 'Actividades del colegio', 
+      Bi = 'Bienestar'
+    )
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "top"
+  )
+```
+
+
+
+```{r}
+#SCAS-P de ansiedad menores afectados (7 a 17 años)(cuestionario para padres)
+scasp_cuidadores <- data[433:474]
+
+scasp_cuidadores$AS <- apply(
+  scasp_cuidadores[,c(5, 8, 11, 14, 15, 38)+3], 1, sum) #Ansiedad por separación 0-18
+scasp_cuidadores$FS <- apply(
+  scasp_cuidadores[,c(6, 7, 9, 10, 26, 31)+3], 1, sum) #Fobia social 0-18
+scasp_cuidadores$OC <- apply(
+  scasp_cuidadores[,c(13, 17, 24, 35, 36, 37)+3], 1, sum) #Obsesivo-compulsivo 0-18
+scasp_cuidadores$PA <- apply(
+  scasp_cuidadores[,c(12, 19, 25, 27, 28, 30, 32, 33, 34)+3], 1, sum) #Pánico/agorafobia 0-27
+scasp_cuidadores$LF <- apply(
+  scasp_cuidadores[,c(2, 16, 21, 23, 29)+3], 1, sum) #Lesión física 0-15
+scasp_cuidadores$AG <- apply(
+  scasp_cuidadores[,c(1, 3, 4, 18, 20, 22)+3], 1, sum) #Ansiedad generalizada
+scasp_cuidadores$total <- apply(scasp_cuidadores[,(1:38)+3], 1, sum)
+scasp_cuidadores$grupos <- grupos
+
+scasp_cuidadores[!is.na(scasp_cuidadores$AS),43:49]
+```
+
+
+```{r}
+ggplot(scasp_cuidadores[!is.na(scasp_cuidadores$total),], aes(x = grupos, y = total)) +
+  geom_boxplot() +
+  geom_hline(
+    yintercept = 38,
+    linetype = "dashed",
+    colour = "red"
+  ) +
+  annotate(
+    "text",
+    x = Inf, y = 38,
+    label = "Umbral de alerta",
+    hjust = 1.1,
+    vjust = -0.5,
+    colour = "red"
+  ) +
+  scale_y_continuous(limits = c(0, 110)) +
+  labs(
+    title = "SCAS-P de ansiedad menores afectados (7 a 17 años)",
+    y = "Puntuación SCASP"
+  )
+```
+
+
+
+```{r}
+menores <- data.frame(
+  grupo = grupos,
+  cv_Física = pedsql_cuidador$SF,
+  cv_Emocional = pedsql_cuidador$EE,
+  cv_ActSocial = pedsql_cuidador$AS,
+  cv_ActEscol = pedsql_cuidador$AE,
+  cv_ActColeg = pedsql_cuidador$AC,
+  cv_Bienestar = pedsql_cuidador$Bi,
+  cv_general = pedsql_cuidador[[37]],
+  a_Separac = scasp_cuidadores$AS,
+  a_FobSoc = scasp_cuidadores$FS,
+  a_ObsComp = scasp_cuidadores$OC,
+  a_Panico = scasp_cuidadores$PA,
+  a_LesFísic = scasp_cuidadores$LF,
+  a_generaliz = scasp_cuidadores$AG
+)
+
+menores <- menores[!is.na(menores[[2]]),]
+haven::write_sav(menores, 'menores.sav')
+```
+
+
+# Resultados promedios
+## Familiares y cuidadores
+
+```{r}
+grupos <- vapply(
+  strsplit(trimws(zarit[[1]]), "\\s+"),
+  function(x) paste(head(x, 2), collapse = " "),
+  character(1)
+)
+grupos[grupos != "Tipo I"] <- "Otros"
+
+zarit$grupos <- grupos
+
+
+zarit[!is.na(zarit$total),] %>%
+  tbl_summary(
+    by = grupos,
+    include = total,
+    type = total ~ "continuous",
+    statistic = list(
+      total ~ "{mean} ({sd})"
+    ),
+    digits = list(
+      total ~ 2
+    ),
+    missing = "no"
+  ) %>%
+  add_overall(last = TRUE) %>%
+  bold_labels()
+ 
+ggplot(zarit[!is.na(zarit$total),], aes(x = grupos, y = total)) +
+  geom_boxplot() +
+  scale_y_continuous(limits = c(22, 110)) + 
+  labs(
+    title = "Sobrecarga del cuidador de Zarit",
+    y = "Puntuación Zarit [22 a 110]"
+  )
+
+ggplot(zarit[!is.na(zarit$total),], aes(x = grupos, y = total)) +
+  geom_boxplot() +
+  geom_hline(
+    yintercept = 20,
+    linetype = "dashed",
+    colour = "green"
+  ) +
+  geom_hline(
+    yintercept = 40,
+    linetype = "dashed",
+    colour = "orange"
+  ) +
+  geom_hline(
+    yintercept = 60,
+    linetype = "dashed",
+    colour = "red"
+  ) +
+  annotate(
+    "text",
+    x = Inf, y = 20,
+    label = "Sin sobrecarga",
+    hjust = 1.1,
+    vjust = -0.5,
+    colour = "green"
+  ) +
+  annotate(
+    "text",
+    x = Inf, y = 40,
+    label = "Sobrecarga leve-moderada",
+    hjust = 1.1,
+    vjust = -0.5,
+    colour = "orange"
+  ) +
+  annotate(
+    "text",
+    x = Inf, y = 60,
+    label = "Sobrecarga moderada-grave",
+    hjust = 1.1,
+    vjust = -0.5,
+    colour = "red"
+  ) +
+  scale_y_continuous(limits = c(0, 110)) +
+  labs(
+    title = "Sobrecarga del cuidador de Zarit",
+    y = "Puntuación Zarit"
+  )
+```
+
+```{r}
+bdi_cuidador$grupos <- grupos
+
+
+bdi_cuidador[!is.na(bdi_cuidador$total),] %>%
+  tbl_summary(
+    by = grupos,
+    include = total,
+    type = total ~ "continuous",
+    statistic = list(
+      total ~ "{mean} ({sd})"
+    ),
+    digits = list(
+      total ~ 2
+    ),
+    missing = "no"
+  ) %>%
+  add_overall(last = TRUE) %>%
+  bold_labels()
+ 
+ggplot(
+  bdi_cuidador[!is.na(bdi_cuidador$total), ],
+  aes(x = grupos, y = total)
+) +
+  geom_boxplot() +
+  geom_hline(
+    yintercept = 14,
+    linetype = "dashed",
+    colour = "green"
+  ) +
+  geom_hline(
+    yintercept = 20,
+    linetype = "dashed",
+    colour = "orange"
+  ) +
+  geom_hline(
+    yintercept = 29,
+    linetype = "dashed",
+    colour = "red"
+  ) +
+  annotate(
+    "text",
+    x = Inf, y = 14,
+    label = "Depresión leve",
+    hjust = 1.1,
+    vjust = -0.5,
+    colour = "green"
+  ) +
+  annotate(
+    "text",
+    x = Inf, y = 20,
+    label = "Depresión moderada",
+    hjust = 1.1,
+    vjust = -0.5,
+    colour = "orange"
+  ) +
+  annotate(
+    "text",
+    x = Inf, y = 29,
+    label = "Depresión grave",
+    hjust = 1.1,
+    vjust = -0.5,
+    colour = "red"
+  ) +
+  scale_y_continuous(limits = c(0, 63)) +
+  labs(
+    title = "BDI depresión del cuidador",
+    y = "Puntuación depresión [0 a 63]"
+  )
+```
+
+```{r}
+stai_cuidador$grupos <- grupos
+
+
+stai_cuidador[!is.na(stai_cuidador$estado),] %>%
+  tbl_summary(
+    by = grupos,
+    include = c(estado, rasgo),
+    type = list(
+      estado ~ "continuous",
+      rasgo ~ "continuous"
+    ),
+    statistic = list(
+      estado ~ "{mean} ({sd})",
+      rasgo ~ "{mean} ({sd})"
+    ),
+    digits = list(
+      estado ~ 2,
+      rasgo ~ 2
+    ),
+    missing = "no"
+  ) %>%
+  add_overall(last = TRUE) %>%
+  bold_labels()
+ 
+ggplot(
+  stai_cuidador %>%
+  select(grupos, estado, rasgo) %>%
+  pivot_longer(
+    cols = c(estado, rasgo),
+    names_to = "escala",
+    values_to = "puntuacion"
+  ) %>%
+  filter(!is.na(puntuacion)),
+  aes(
+    x = grupos,
+    y = puntuacion,
+    fill = escala
+  )
+) +
+  geom_boxplot(
+    position = position_dodge(width = 0.8),
+    width = 0.7
+  ) +
+  labs(
+    title = "STAI: ansiedad estado-rasgo del cuidador",
+    x = "Grupo",
+    y = "Puntuación",
+    fill = "Escala"
+  ) +
+  scale_fill_manual(
+    values = c(
+      estado = "#4C78A8",
+      rasgo = "#F58518"
+    ),
+    labels = c(
+      estado = "Ansiedad estado",
+      rasgo = "Ansiedad rasgo"
+    )
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "top"
+  )
+```
+
+
+## Datos afectados
+
+```{r}
+# WHOQOL-Bref Calidad de vida adultos afectados.
+grupos <- vapply(
+  strsplit(trimws(data[[3]]), "\\s+"),
+  function(x) paste(head(x, 2), collapse = " "),
+  character(1)
+)
+grupos[grupos == "NA"] <- NA
+grupos[grupos %in% c("Tipo 0B", "Tipo III", "Tipo IX:")] <- "Otros"
+
+whoqol_adultos$grupos <- grupos
+
+whoqol_adultos[!is.na(grupos), 33:38] %>%
+  tbl_summary(
+    by = grupos,
+    include = c(fisico, psicologico, rel_sociales, ambiente, transformada),
+    type = list(
+      fisico ~ "continuous",
+      psicologico ~ "continuous",
+      rel_sociales ~ "continuous",
+      ambiente ~ "continuous",
+      transformada ~ "continuous"
+          ),
+    statistic = list(
+      fisico ~ "{mean} ({sd})",
+      psicologico ~ "{mean} ({sd})",
+      rel_sociales ~ "{mean} ({sd})",
+      ambiente ~ "{mean} ({sd})",
+      transformada ~ "{mean} ({sd})"
+          ),
+    digits = list(
+      fisico ~ 2,
+      psicologico ~ 2,
+      rel_sociales ~ 2,
+      ambiente ~ 2,
+      transformada ~ 2
+    ),
+    missing = "no"
+  ) %>%
+  add_overall(last = TRUE) %>%
+  bold_labels()
+
+
+ggplot(
+  whoqol_adultos[!is.na(grupos), 33:38] %>%
+  pivot_longer(
+    cols = c(fisico, psicologico, rel_sociales, ambiente),
+    names_to = "escala",
+    values_to = "puntuacion"
+  ) %>%
+  filter(!is.na(puntuacion)),
+  aes(
+    x = grupos,
+    y = puntuacion,
+    fill = escala
+  )
+) +
+  geom_boxplot(
+    position = position_dodge(width = 0.8),
+    width = 0.7
+  ) +
+  labs(
+    title = "WHOQOL-Bref: Calidad de vida",
+    x = "Grupo",
+    y = "Puntuación",
+    fill = "Escala"
+  ) +
+  scale_fill_manual(
+    values = c(
+      fisico        = "#4C78A8",  # Azul
+      psicologico   = "#F58518",  # Naranja
+      rel_sociales  = "#54A24B",  # Verde
+      ambiente      = "#B279A2"  # Morado
+    ),
+    labels = c(
+      fisico = "Físico", 
+      psicologico = "Psicológico", 
+      rel_sociales = "Relaciones sociales", 
+      ambiente = "Ambiente"
+    )
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "top"
+  )
+
+ggplot(whoqol_adultos[!is.na(grupos), 33:38], 
+       aes(x = grupos, y = transformada)) +
+  geom_boxplot() +
+  labs(
+    title = "WHOQOL-Bref: Calidad de vida adultos (total transformada)",
+    y = "Puntuación calidad de vida"
+  )
+```
+
+```{r}
+# BDI depresión adultos afectados
+bdi_adultos$grupos <- grupos
+
+bdi_adultos[!is.na(grupos), c("total", "grupos")] %>%
+  tbl_summary(
+    by = grupos,
+    include = total,
+    type = list(
+      total ~ "continuous"
+          ),
+    statistic = list(
+      total ~ "{mean} ({sd})"
+          ),
+    digits = list(
+      total ~ 2
+    ),
+    missing = "no"
+  ) %>%
+  add_overall(last = TRUE) %>%
+  bold_labels()
+
+ggplot(bdi_adultos[!is.na(grupos), c("total", "grupos")], 
+       aes(x = grupos, y = total)) +
+  geom_boxplot() +
+  geom_hline(
+    yintercept = 14,
+    linetype = "dashed",
+    colour = "green"
+  ) +
+  geom_hline(
+    yintercept = 20,
+    linetype = "dashed",
+    colour = "orange"
+  ) +
+  geom_hline(
+    yintercept = 29,
+    linetype = "dashed",
+    colour = "red"
+  ) +
+  annotate(
+    "text",
+    x = Inf, y = 14,
+    label = "Depresión leve",
+    hjust = 1.1,
+    vjust = -0.5,
+    colour = "green"
+  ) +
+  annotate(
+    "text",
+    x = Inf, y = 20,
+    label = "Depresión moderada",
+    hjust = 1.1,
+    vjust = -0.5,
+    colour = "orange"
+  ) +
+  annotate(
+    "text",
+    x = Inf, y = 29,
+    label = "Depresión grave",
+    hjust = 1.1,
+    vjust = -0.5,
+    colour = "red"
+  ) +
+  scale_y_continuous(limits = c(0, 63)) + 
+  labs(
+    title = "BDI: Depresión adultos afectados",
+    y = "Puntuación depresión"
+  )
+```
+
+```{r}
+# STAI ansiedad adultos afectados
+stai_adultos$grupos <- grupos
+
+stai_adultos[!is.na(grupos), c("estado", "rasgo", "grupos")] %>%
+  tbl_summary(
+    by = grupos,
+    include = c(estado, rasgo),
+    type = list(
+      estado ~ "continuous",
+      rasgo ~"continuous"
+          ),
+    statistic = list(
+      estado ~ "{mean} ({sd})",
+      rasgo ~ "{mean} ({sd})"
+          ),
+    digits = list(
+      estado ~ 2,
+      rasgo ~ 2
+    ),
+    missing = "no"
+  ) %>%
+  add_overall(last = TRUE) %>%
+  bold_labels()
+
+ggplot(
+  stai_adultos %>%
+  select(grupos, estado, rasgo) %>%
+  pivot_longer(
+    cols = c(estado, rasgo),
+    names_to = "escala",
+    values_to = "puntuacion"
+  ) %>%
+  filter(!is.na(puntuacion)),
+  aes(
+    x = grupos,
+    y = puntuacion,
+    fill = escala
+  )
+) +
+  geom_boxplot(
+    position = position_dodge(width = 0.8),
+    width = 0.7
+  ) +
+  labs(
+    title = "STAI: ansiedad estado-rasgo del adulto afectado",
+    x = "Grupo",
+    y = "Puntuación",
+    fill = "Escala"
+  ) +
+  scale_fill_manual(
+    values = c(
+      estado = "#4C78A8",
+      rasgo = "#F58518"
+    ),
+    labels = c(
+      estado = "Ansiedad estado",
+      rasgo = "Ansiedad rasgo"
+    )
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "top"
+  )
+```
+
+```{r}
+# COPE28 estrategias de afrontamiento adultos afectados
+cope28_adultos$grupos <- grupos
+
+cope28_adultos[!is.na(grupos), c("A","P","E","S","R","RP","Ac","N","H",
+                               "Ad","Ai","DC","D","US", "grupos")] %>%
+  tbl_summary(
+    by = grupos,
+    include = c(A, P, E, S, R, RP, Ac, N, H, Ad, Ai, DC, D, US),
+    type = list(
+      A ~ "continuous",
+      P ~ "continuous",
+      E ~ "continuous",
+      S ~ "continuous",
+      R ~ "continuous",
+      RP ~ "continuous",
+      Ac ~ "continuous",
+      N ~ "continuous",
+      H ~ "continuous",
+      Ad ~ "continuous",
+      Ai ~ "continuous",
+      DC ~ "continuous",
+      D ~ "continuous",
+      US ~ "continuous"
+          ),
+    statistic = list(
+      A  ~ "{mean} ({sd})",
+      P  ~ "{mean} ({sd})",
+      E  ~ "{mean} ({sd})",
+      S  ~ "{mean} ({sd})",
+      R  ~ "{mean} ({sd})",
+      RP ~ "{mean} ({sd})",
+      Ac ~ "{mean} ({sd})",
+      N  ~ "{mean} ({sd})",
+      H  ~ "{mean} ({sd})",
+      Ad ~ "{mean} ({sd})",
+      Ai ~ "{mean} ({sd})",
+      DC ~ "{mean} ({sd})",
+      D  ~ "{mean} ({sd})",
+      US ~ "{mean} ({sd})"
+      ),
+    digits = list(
+      A  ~ 2,
+      P  ~ 2,
+      E  ~ 2,
+      S  ~ 2,
+      R  ~ 2,
+      RP ~ 2,
+      Ac ~ 2,
+      N  ~ 2,
+      H  ~ 2,
+      Ad ~ 2,
+      Ai ~ 2,
+      DC ~ 2,
+      D  ~ 2,
+      US ~ 2
+      ),
+    missing = "no"
+  ) %>%
+  add_overall(last = TRUE) %>%
+  bold_labels()
+
+ggplot(
+  cope28_adultos[!is.na(grupos), c("A","P","E","S","R","RP","Ac","N","H",
+                               "Ad","Ai","DC","D","US", "grupos")] %>%
+  pivot_longer(
+    cols = c(A, P, E, S, R, RP, Ac, N, H, Ad, Ai, DC, D, US),
+    names_to = "escala",
+    values_to = "puntuacion"
+  ) %>%
+  filter(!is.na(puntuacion)),
+  aes(
+    x = grupos,
+    y = puntuacion,
+    fill = escala
+  )
+) +
+  geom_boxplot(
+    position = position_dodge(width = 0.8),
+    width = 0.7
+  ) +
+  labs(
+    title = "COPE28: Estrategias de afrontamiento adultos afectados",
+    x = "Grupo",
+    y = "Puntuación",
+    fill = "Escala"
+  ) +
+  scale_fill_manual(
+    values = c(
+      A  = "#4C78A8",  # Azul
+      P  = "#F58518",  # Naranja
+      E  = "#54A24B",  # Verde
+      S  = "#E45756",  # Rojo
+      R  = "#72B7B2",  # Turquesa
+      RP = "#B279A2",  # Morado
+      Ac = "#FF9DA6",  # Rosa
+      N  = "#9D755D",  # Marrón
+      H  = "#BAB0AC",  # Gris
+      Ad = "#2E86AB",  # Azul oscuro
+      Ai = "#F2CF5B",  # Amarillo
+      DC = "#59A14F",  # Verde oscuro
+      D  = "#AF7AA1",  # Malva
+      US = "#EDC948"   # Dorado
+    ),
+    labels = c(
+      A  = "Afrontamiento activo",
+      P  = "Planificación",
+      E  = "Apoyo social emocional",
+      S  = "Apoyo social instrumental",
+      R  = "Religión",
+      RP = "Reinterpretación positiva",
+      Ac = "Aceptación",
+      N  = "Negación",
+      H  = "Humor",
+      Ad = "Autodistracción",
+      Ai = "Autoinculpación",
+      DC = "Desconexión conductual",
+      D  = "Desahogo emocional",
+      US = "Uso de sustancias"
+    )
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "top"
+  )
+
+```
+
+```{r}
+corrplot::corrplot(cor(na.omit(data.frame(bdi_adultos$total, 
+                                           stai_adultos$estado, 
+                                           stai_adultos$rasgo,
+                                           cope28_adultos[,33:46]))))
+```
+
+
+- La Reinterpretación positiva presenta la relación más fuerte con menores niveles de ansiedad
+- El humor es la estrategia que más se relacionó con menores niveles de depresión, con efectos positivos también sobre la ansiedad
+
+- La negación y la desconexión conductual se asociaron con mayores niveles de ansiedad.
+
+- El uso de sustancias se asoció con menores ansiedades rasgo y estado.
+
+```{r}
+corrplot::corrplot(cor(na.omit(data.frame(cope28_adultos[,33:46],
+                                           whoqol_adultos[,33:36]))))
+```
+
+- La reinterpretación positiva se asocia con mayor valoración de bienestar psicológico pero parece vincularse a peores relaciones sociales
+- El humor se asocia con mejor valoración del estado físico y del ambiente
+- La negación tiene relación negativa con el bienestar ambiental, psicológico y físico.
+- El afrontamiento activo parece sólo relacionarse con mejor valoración ambiental. 
+
+
+```{r}
+adultos <- data.frame(
+      grupos = whoqol_adultos$grupos,
+      cv_físico = whoqol_adultos$fisico,
+      cv_psicol = whoqol_adultos$psicologico,
+      cv_relSoc = whoqol_adultos$rel_sociales,
+      cv_ambien = whoqol_adultos$ambiente,
+      bdi = bdi_adultos$total,
+      stai_estado = stai_adultos$estado,
+      stai_rasgo = stai_adultos$rasgo,
+      c_AfrontamActivo = cope28_adultos$A,
+      c_Planificación = cope28_adultos$P,
+      c_ApSocEmocional = cope28_adultos$E,
+      c_ApSocInstrumt = cope28_adultos$S,
+      c_Religión = cope28_adultos$R,
+      c_ReintPositiva = cope28_adultos$RP,
+      c_Aceptación = cope28_adultos$Ac,
+      c_Negación = cope28_adultos$N,
+      c_Humor = cope28_adultos$H,
+      c_Autodistracc = cope28_adultos$Ad,
+      c_Autoinculpac = cope28_adultos$Ai,
+      c_DesconConduct = cope28_adultos$DC,
+      c_DesahogEmocio = cope28_adultos$D,
+      C_UsoSustancias = cope28_adultos$US
+  )
+adultos <- na.omit(adultos)
+adultos
+
+haven::write_sav(adultos, 'adultos.sav')
+```
+
+```{r}
+cuidadores <- data.frame(
+    grupo = zarit$grupos,
+    zarit = zarit$total,
+    zarit_herbert = zarit$baremo_Herbert,
+    bdi = bdi_cuidador$total,
+    bdi_cat = bdi_cuidador$baremo,
+    stai_estado = stai_cuidador$estado, 
+    stai_rasgo = stai_cuidador$rasgo
+  )
+
+cuidadores <- na.omit(cuidadores)
+cuidadores
+
+haven::write_sav(cuidadores, 'cuidadores.sav')
+```
+
+
+
